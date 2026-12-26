@@ -3,6 +3,8 @@ name: Update release links
 # Keeps _data/releases.json in step with each mod's latest GitHub release, so the
 # Download button on a mod page serves the .smod file itself. A mod with no
 # releases yet is left out, and its page falls back to the download: field.
+# It also writes assets/mods.json, the short list the main site reads to show
+# the mods on its home page, from the mod pages and the versions found here.
 
 on:
   schedule:
@@ -45,6 +47,9 @@ jobs:
           TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
           MODS = pathlib.Path("_mods")
           OUT = pathlib.Path("_data/releases.json")
+          FEED = pathlib.Path("assets/mods.json")
+          CONFIG = pathlib.Path("_config.yml")
+          EXCLUDED = re.compile(r"^\s*-\s*_mods/([\w.-]+)\.md\s*$", re.M)
           SOURCE = re.compile(r"^https?://github\.com/([^/\s]+)/([^/\s#?]+)", re.I)
           UA = "starling-mods-release-links"
 
@@ -141,6 +146,28 @@ jobs:
               }
               print(f"{mod_id}: {asset['name']} from {tag}")
 
+          hidden = set(EXCLUDED.findall(CONFIG.read_text(encoding="utf-8"))) if CONFIG.exists() else set()
+          feed = []
+          for page in pages:
+              mod_id = page.stem
+              if mod_id in hidden:
+                  print(f"{mod_id}: excluded in _config.yml, left out of {FEED}")
+                  continue
+              meta = front_matter(page)
+              summary = meta.get("summary", "")
+              if summary in (">", "|"):
+                  summary = ""
+              feed.append({
+                  "id": mod_id,
+                  "name": meta.get("name") or mod_id,
+                  "summary": summary,
+                  "author": meta.get("author", ""),
+                  "icon": meta.get("icon", ""),
+                  "url": f"/mods/{mod_id}/",
+                  "version": entries.get(mod_id, {}).get("version", ""),
+              })
+          feed.sort(key=lambda mod: mod["name"].lower())
+
           if pages and not entries:
               raise SystemExit("no mod resolved to a release; leaving the file untouched")
 
@@ -152,11 +179,19 @@ jobs:
           else:
               OUT.write_text(text, encoding="utf-8")
               print(f"wrote {OUT} with {len(entries)} mod(s)")
+          FEED.parent.mkdir(parents=True, exist_ok=True)
+          feed_text = json.dumps(feed, indent=2) + "\n"
+          current_feed = FEED.read_text(encoding="utf-8") if FEED.exists() else ""
+          if current_feed == feed_text:
+              print(f"{FEED} is already current")
+          else:
+              FEED.write_text(feed_text, encoding="utf-8")
+              print(f"wrote {FEED} with {len(feed)} mod(s)")
           PY
 
       - name: Commit the new links
         run: |
-          git add _data/releases.json
+          git add _data/releases.json assets/mods.json
           if git diff --cached --quiet; then
             echo "Nothing to commit."
             exit 0
